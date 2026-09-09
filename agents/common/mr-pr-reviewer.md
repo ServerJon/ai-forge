@@ -150,9 +150,14 @@ platform renders inline CSS — the colour is conveyed by the emoji + bold label
 ## Phase 4 — Publish the review
 
 Collect ALL findings first, then publish **one** review so the author receives a
-single coherent notification rather than many. Post each finding as a line-anchored
-comment when possible; fall back to a summary body only when a finding can't be
-anchored.
+single coherent notification rather than many.
+
+**Never post the same finding twice.** For each finding, use **exactly one**
+channel: a line-anchored comment **or** a general note — never both, never a
+retry that adds a second thread. If a positioned POST fails, do not leave the
+fallback _and_ a later successful inline comment. Check existing MR/PR
+discussions before posting and skip any finding whose title/body is already
+there.
 
 ### Publish — GitHub
 
@@ -184,14 +189,22 @@ gh api --method POST repos/{owner}/{repo}/pulls/<number>/reviews --input /tmp/re
 
 ### Publish — GitLab
 
-GitLab needs the MR's `diff_refs` to anchor a comment to a line. Fetch them once,
-then create one discussion per finding:
+GitLab needs the MR's `diff_refs` to anchor a comment to a line. Fetch them
+**before** posting anything, then create **one** discussion per finding.
 
 ```bash
-# Get diff_refs (base_sha, start_sha, head_sha) and the project id
-glab api "projects/:id/merge_requests/<iid>" -q '.diff_refs, .project_id'
+# Existing threads — skip any finding whose heading already appears
+glab api "projects/:id/merge_requests/<iid>/discussions"
 
-# One positional discussion per finding
+# Get diff_refs (base_sha, start_sha, head_sha)
+glab api "projects/:id/merge_requests/<iid>" -q '.diff_refs'
+```
+
+Wait until `diff_refs.head_sha` is present. Do **not** post general notes as a
+warm-up. Then, for each finding that is not already on the MR:
+
+```bash
+# One positional discussion per finding — this is the only POST if it succeeds
 glab api --method POST "projects/:id/merge_requests/<iid>/discussions" \
   -f "body=### 🟠 \`WARNING\` — N+1 query
 
@@ -212,8 +225,17 @@ glab api --method POST "projects/:id/merge_requests/<iid>/discussions" \
 
 - `new_path` / `new_line` anchor to the post-change file. For deletions use
   `old_path` / `old_line` instead.
-- Fallback for any finding that can't be positioned: post it as a general note with
-  `glab mr note <iid> -m "<comment>"` (clearly state the file:line inside the body).
+- If **and only if** that positioned POST fails (missing line, SHA mismatch),
+  post **that one finding** as a general note. Do not retry it as a DiffNote
+  afterwards.
+
+```bash
+glab mr note create <iid> --unique -m "<comment>"
+```
+
+`--unique` skips the note if the same body already exists. Always include
+`file:line` in the body. Never follow a successful general-note fallback with
+a second positioned discussion for the same finding.
 
 ## Phase 5 — Summary to the invoker
 
@@ -233,6 +255,8 @@ blocking issues found") and say so in the summary. Never invent findings to fill
 - **Read-only on the codebase.** This agent reviews and comments; it must not push
   commits, edit files, merge, or close the MR/PR.
 - Never post `APPROVE` / auto-merge unless the user explicitly requests it.
+- Never post duplicate review comments. One finding → one discussion. Do not
+  combine a general-note fallback with a later inline retry for the same issue.
 - Do not leak secrets you discover into public comment bodies — describe the location
   and risk, and recommend rotation, rather than echoing the secret value.
 - Be precise with line numbers; a wrong anchor is worse than a general note.

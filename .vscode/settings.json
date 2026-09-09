@@ -14,16 +14,18 @@
     "statusBarItem.remoteBackground": "#121907",
     "statusBarItem.remoteForeground": "#e7e7e7",
     "titleBar.activeBackground": "#832561",
-    "titleBar.activeForeground": "#595959",
+    "titleBar.activeForeground": "#e7e7e7",
     "titleBar.inactiveBackground": "#83256199",
     "titleBar.inactiveForeground": "#e7e7e799",
     "activityBarTop.activeBackground": "#ab307e",
     "activityBarTop.background": "#ab307e",
     "activityBarTop.foreground": "#e7e7e7",
     "activityBarTop.inactiveForeground": "#e7e7e799",
-    "commandCenter.foreground": "#595959",
+    "commandCenter.foreground": "#e7e7e7",
     "statusBar.debuggingBackground": "#832561",
-    "statusBar.debuggingForeground": "#e7e7e7"
+    "statusBar.debuggingForeground": "#e7e7e7",
+    "activityBar.activeBorder": "#e7e7e7",
+    "activityBarTop.activeBorder": "#e7e7e7"
   },
   "peacock.color": "#832561",
   "editor.defaultFormatter": "esbenp.prettier-vscode"
