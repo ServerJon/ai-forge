@@ -6,7 +6,7 @@ user-invocable: false
 
 # Git Workflow Conventions
 
-Claude MUST follow these conventions for all git operations in this repository.
+Agent MUST follow these conventions for all git operations in this repository.
 
 ## Branching Strategy
 
