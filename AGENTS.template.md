@@ -11,7 +11,7 @@ This file provides guidance to AI coding agents when working with code in this r
 ## Repository Layout (relevant for tooling)
 
 - `.agents/` — source-of-truth for skills and project subagents. `.agents/skills/<name>/SKILL.md` and `.agents/agents/<name>.md`.
-- `.<claude|gemini|cursor>/` — read by specific agent. For example, if you use Claude Code: `.claude/skills` and `.claude/agents` are **symlinks** from `.agents/`. Editing a file under either path edits the same inode; git tracks only `.agents/`.
+- `.<claude|gemini|cursor>/` — read by specific agent. For example, if you use Claude Code: `.claude/skills` and `.claude/agents` are **symlinks** from `.agents/`. Editing a file under either path edits the same inode; git tracks only `.agents/`. If the project has `.agents/agent-settings.ini` (model/effort/tools per tool), `.claude/agents` is instead a real folder **generated** by `install.sh --apply-agent-settings` from `.agents/agents/`; edit the source and the settings file, not the generated files.
 
 ## External Dependencies
 

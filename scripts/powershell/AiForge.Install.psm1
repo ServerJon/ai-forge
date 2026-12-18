@@ -17,6 +17,7 @@ Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot 'AiForge.Console.psm1') -DisableNameChecking
 Import-Module (Join-Path $PSScriptRoot 'AiForge.Catalog.psm1') -DisableNameChecking
+Import-Module (Join-Path $PSScriptRoot 'AiForge.AgentSettings.psm1') -DisableNameChecking
 
 function New-AiForgeInstallContext {
     <#
@@ -633,6 +634,9 @@ function Invoke-AiForgeInstall {
     foreach ($agent in $Context.Selection.Agents) {
         Install-AiForgeAgent -Context $Context -Agent $agent -Confirm:$false
     }
+
+    # Render per-tool agent files when the project ships .agents/agent-settings.ini
+    Invoke-AiForgeAgentSettings -ProjectPath $Context.ProjectPath -DryRun $Context.DryRun | Out-Null
     foreach ($skill in $Context.Selection.Skills) {
         Install-AiForgeSkill -Context $Context -Skill $skill -Confirm:$false
     }

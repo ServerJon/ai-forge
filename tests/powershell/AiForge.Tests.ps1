@@ -22,7 +22,7 @@ BeforeAll {
     $script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
     $script:ModuleRoot = Join-Path $script:RepoRoot 'scripts/powershell'
 
-    foreach ($name in @('Console', 'Config', 'Catalog', 'Menu', 'Dependencies', 'Install', 'Manifest', 'Summary')) {
+    foreach ($name in @('Console', 'Config', 'Catalog', 'Menu', 'Dependencies', 'AgentSettings', 'Install', 'Manifest', 'Summary')) {
         Import-Module (Join-Path $script:ModuleRoot "AiForge.$name.psm1") -Force -DisableNameChecking
     }
     Initialize-AiForgeConsole -NoColor
@@ -385,5 +385,141 @@ Describe 'AiForge.Manifest' {
 
     It 'stamps an ISO-8601 UTC timestamp' {
         $script:Manifest['generatedAt'] | Should -Match '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$'
+    }
+}
+
+Describe 'AiForge.AgentSettings' {
+    BeforeAll {
+        $script:AsProject = Join-Path $script:Scratch 'agent-settings-project'
+        $agentsDir = Join-Path $script:AsProject '.agents/agents'
+        New-Item -ItemType Directory -Path $agentsDir -Force | Out-Null
+
+        $script:ReviewerSource = "---`nname: reviewer`ndescription: `"Reviews`"`nmodel: haiku`ntools:`n  - Read`nmcpServers: keep`n---`n# Body`n"
+        $script:DebugSource = "---`nname: debug`ndescription: d`n---`nbody`n"
+        [System.IO.File]::WriteAllText((Join-Path $agentsDir 'reviewer.md'), $script:ReviewerSource)
+        [System.IO.File]::WriteAllText((Join-Path $agentsDir 'debug.md'), $script:DebugSource)
+
+        $script:SettingsFile = Join-Path $script:AsProject '.agents/agent-settings.ini'
+        [System.IO.File]::WriteAllText($script:SettingsFile, ((@(
+            '[claude]', 'model = sonnet', 'effort = medium', 'name = hacked', ''
+            '[claude:reviewer]', 'model = opus', 'tools = Read, Grep'
+            '[cursor]', 'model = x', 'stray'
+        )) -join "`n") + "`n")
+
+        $script:Settings = Read-AiForgeAgentSettings -Path $script:SettingsFile
+        $script:Marker = '<!-- marker -->'
+    }
+
+    Context 'ConvertFrom-AiForgeSettingsLine' {
+        It 'classifies comments, sections, pairs and garbage' {
+            (ConvertFrom-AiForgeSettingsLine -Line '# note').Kind | Should -Be 'skip'
+            (ConvertFrom-AiForgeSettingsLine -Line '   ').Kind | Should -Be 'skip'
+            (ConvertFrom-AiForgeSettingsLine -Line '[claude]').Kind | Should -Be 'section'
+            (ConvertFrom-AiForgeSettingsLine -Line 'model = opus').Kind | Should -Be 'pair'
+            (ConvertFrom-AiForgeSettingsLine -Line 'no equals sign').Kind | Should -Be 'bad'
+            (ConvertFrom-AiForgeSettingsLine -Line 'model =').Kind | Should -Be 'bad'
+            (ConvertFrom-AiForgeSettingsLine -Line '[claude:]').Kind | Should -Be 'bad'
+        }
+
+        It 'splits a [target:agent] section' {
+            $line = ConvertFrom-AiForgeSettingsLine -Line '[claude:mr-pr-reviewer]'
+            $line.Target | Should -Be 'claude'
+            $line.Agent | Should -Be 'mr-pr-reviewer'
+        }
+
+        It 'keeps everything after the first equals sign in the value' {
+            (ConvertFrom-AiForgeSettingsLine -Line 'tools = a=b, c').Value | Should -Be 'a=b, c'
+        }
+    }
+
+    Context 'Read-AiForgeAgentSettings' {
+        It 'warns about reserved keys, unknown targets and unparsable lines' {
+            $script:Settings.Warnings.Count | Should -Be 3
+            ($script:Settings.Warnings -join "`n") | Should -Match 'name'
+            ($script:Settings.Warnings -join "`n") | Should -Match 'unknown target "cursor"'
+            ($script:Settings.Warnings -join "`n") | Should -Match 'cannot parse'
+        }
+
+        It 'drops the sections of unsupported targets' {
+            @($script:Settings.Sections | Where-Object { $_.Target -ceq 'cursor' }).Count | Should -Be 0
+        }
+    }
+
+    Context 'Get-AiForgeAgentSettingsFor' {
+        It 'overrides the target defaults key by key' {
+            $lines = @(Get-AiForgeAgentSettingsFor -Settings $script:Settings -Target 'claude' -Agent 'reviewer')
+            $lines | Should -Be @('model: opus', 'effort: medium', 'tools: Read, Grep')
+        }
+
+        It 'falls back to the defaults for an agent without a section' {
+            $lines = @(Get-AiForgeAgentSettingsFor -Settings $script:Settings -Target 'claude' -Agent 'debug')
+            $lines | Should -Be @('model: sonnet', 'effort: medium')
+        }
+
+        It 'returns nothing for a target the file does not declare' {
+            @(Get-AiForgeAgentSettingsFor -Settings $script:Settings -Target 'other' -Agent 'debug').Count | Should -Be 0
+        }
+    }
+
+    Context 'ConvertTo-AiForgeAgentFile' {
+        It 'replaces existing keys with their continuation lines and injects the new ones' {
+            $expected = "---`nname: reviewer`ndescription: `"Reviews`"`nmcpServers: keep`nmodel: opus`ntools: Read, Grep`n---`n<!-- marker -->`n# Body`n"
+            ConvertTo-AiForgeAgentFile -Text $script:ReviewerSource -KeyValue @('model: opus', 'tools: Read, Grep') -Marker $script:Marker |
+                Should -Be $expected
+        }
+
+        It 'normalises CRLF input to LF and always ends with a newline' {
+            $result = ConvertTo-AiForgeAgentFile -Text "---`r`nname: a`r`n---`r`nbody" -KeyValue @('model: x') -Marker $script:Marker
+            $result | Should -Be "---`nname: a`nmodel: x`n---`n<!-- marker -->`nbody`n"
+        }
+
+        It 'returns $null when there is no frontmatter' {
+            ConvertTo-AiForgeAgentFile -Text "# just a body`n" -KeyValue @('model: x') -Marker $script:Marker | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'Test-AiForgeAgentTargetSafe' {
+        It 'accepts a missing or real folder' {
+            Test-AiForgeAgentTargetSafe -ProjectPath $script:AsProject -Relative '.claude/agents' -WarningAction SilentlyContinue |
+                Should -BeTrue
+        }
+
+        It 'rejects a symlinked folder' -Skip:$script:OnWindows {
+            $linked = Join-Path $script:Scratch 'agent-settings-linked'
+            New-Item -ItemType Directory -Path (Join-Path $linked '.claude') -Force | Out-Null
+            New-Item -ItemType SymbolicLink -Path (Join-Path $linked '.claude/agents') -Target (Join-Path $script:AsProject '.agents/agents') | Out-Null
+            Test-AiForgeAgentTargetSafe -ProjectPath $linked -Relative '.claude/agents' 3>$null | Should -BeFalse
+        }
+    }
+
+    Context 'Invoke-AiForgeAgentSettings' {
+        It 'previews without writing anything in dry-run' {
+            Invoke-AiForgeAgentSettings -ProjectPath $script:AsProject -DryRun $true 3>$null | Should -Be 0
+            Test-Path -LiteralPath (Join-Path $script:AsProject '.claude') | Should -BeFalse
+        }
+
+        It 'renders one file per agent and leaves the generic sources untouched' {
+            Invoke-AiForgeAgentSettings -ProjectPath $script:AsProject 3>$null | Should -Be 2
+
+            $reviewer = [System.IO.File]::ReadAllText((Join-Path $script:AsProject '.claude/agents/reviewer.md'))
+            $reviewer | Should -Match '(?m)^model: opus$'
+            $reviewer | Should -Match '(?m)^tools: Read, Grep$'
+            $reviewer | Should -Not -Match 'haiku'
+            $reviewer | Should -Match 'Generated by ai-forge'
+
+            [System.IO.File]::ReadAllText((Join-Path $script:AsProject '.agents/agents/reviewer.md')) | Should -Be $script:ReviewerSource
+        }
+
+        It 'writes UTF-8 without BOM and LF line endings' {
+            $bytes = [System.IO.File]::ReadAllBytes((Join-Path $script:AsProject '.claude/agents/debug.md'))
+            $bytes[0] | Should -Be ([byte][char]'-')
+            [System.Text.Encoding]::UTF8.GetString($bytes) | Should -Not -Match "`r"
+        }
+
+        It 'does nothing without a settings file' {
+            $bare = Join-Path $script:Scratch 'agent-settings-bare'
+            New-Item -ItemType Directory -Path (Join-Path $bare '.agents/agents') -Force | Out-Null
+            Invoke-AiForgeAgentSettings -ProjectPath $bare | Should -Be 0
+        }
     }
 }

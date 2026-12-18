@@ -60,6 +60,7 @@ Useful flags:
 | `-a`, `--list-all`  | Non-interactive: select **all** available skills/agents (no TTY/menu needed)         |
 | `-y`, `--yes`       | Assume "yes" for confirmation prompts                                                |
 | `-d`, `--install-deps` | Install missing curated CLI deps after copy (see [Installing missing CLI dependencies](#installing-missing-cli-dependencies)) |
+| `--apply-agent-settings` | Only re-render the per-tool agent files from `.agents/agent-settings.ini` (`-ApplyAgentSettings` in PowerShell); see [Agent settings](#agent-settings-model-effort-and-tools-per-tool) |
 | `-n`, `--dry-run`   | Preview what would be installed without writing anything                             |
 | `-h`, `--help`      | Show usage                                                                           |
 
@@ -392,6 +393,46 @@ Private repos: `gh auth login` (folders) or a GitHub token for `curl` (files).
 | `debug`                       | Systematic debugging assistant for complex runtime failures           |
 | `mr-pr-reviewer`              | Reviews merge/pull requests against project conventions               |
 | `angular/i18n-reviewer`       | Reviews Angular i18n implementations for correctness and completeness |
+
+### Agent settings: model, effort and tools per tool
+
+The agent files in `.agents/agents/` are deliberately generic: no `model`, no
+`effort`, no `tools`. Each project decides those per tool in
+`.agents/agent-settings.ini` (start from
+[`assets/agent-settings.example.ini`](./assets/agent-settings.example.ini)):
+
+```ini
+[claude]                    ; defaults for every agent rendered for Claude Code
+model = sonnet
+effort = medium
+
+[claude:mr-pr-reviewer]     ; overrides for one agent, key by key
+model = opus
+effort = high
+tools = Read, Grep, Glob, Bash
+```
+
+When the file exists, the installer renders one file per agent into the tool's
+own folder (`[claude]` -> `.claude/agents/<agent>.md`) with the keys injected
+into the frontmatter; `name` and `description` always come from the agent file.
+After editing the settings, re-render without reinstalling:
+
+```bash
+./install.sh -p <project> --apply-agent-settings     # PowerShell: -ApplyAgentSettings
+```
+
+- **Why one file per tool:** `tools` means different things in different tools
+  (`Read, Grep` in Claude Code, a lowercase list elsewhere). Keeping each tool's
+  vocabulary in its own section and its own output folder removes the conflicts
+  of sharing one frontmatter.
+- **Values are written verbatim** as `key: value`; use the tool's own names.
+- **`.claude/agents` must not be a symlink** to `.agents/agents` (the installer
+  refuses and warns), otherwise rendering would overwrite the generic files.
+  Remove the symlink first; the rendered folder replaces it.
+- Without the settings file nothing is rendered and nothing changes.
+- Only `claude` is supported today. A new target needs its output folder added to
+  `agent_target_dir` in `install.sh` and `Get-AiForgeAgentTargetDirectory` in
+  `AiForge.AgentSettings.psm1`.
 
 ---
 
