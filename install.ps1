@@ -42,6 +42,11 @@
     run still asks once at the end when something is missing. -Yes alone
     does NOT imply -InstallDeps.
 
+.PARAMETER ApplyAgentSettings
+    Only (re)render the per-tool agent files (e.g. .claude/agents/) from
+    .agents/agents/ using .agents/agent-settings.ini, then exit. Use it after
+    editing the settings file. See assets/agent-settings.example.ini.
+
 .PARAMETER NoColor
     Disable coloured output.
 
@@ -78,6 +83,8 @@ param(
     [Alias('d')]
     [switch] $InstallDeps,
 
+    [switch] $ApplyAgentSettings,
+
     [switch] $NoColor
 )
 
@@ -85,7 +92,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $moduleRoot = Join-Path $PSScriptRoot 'scripts/powershell'
-foreach ($module in @('Console', 'Config', 'Catalog', 'Menu', 'Dependencies', 'Install', 'Manifest', 'Summary')) {
+foreach ($module in @('Console', 'Config', 'Catalog', 'Menu', 'Dependencies', 'AgentSettings', 'Install', 'Manifest', 'Summary')) {
     Import-Module (Join-Path $moduleRoot "AiForge.$module.psm1") -Force -DisableNameChecking
 }
 
@@ -139,7 +146,9 @@ function Invoke-AiForgeInstaller {
 
         [switch] $DryRun,
 
-        [switch] $InstallDeps
+        [switch] $InstallDeps,
+
+        [switch] $ApplyAgentSettings
     )
 
     # --- 1. Resolve and validate the project path ---------------------------
@@ -177,6 +186,20 @@ function Invoke-AiForgeInstaller {
             Write-AiForgeWarning ("No {0} found in {1}; using defaults for the extra layer." -f (Get-AiForgeExtraConfigFileName), $extraProject)
         }
         Write-AiForgeInfo "Layering extra project: $extraProject"
+    }
+
+    # --- 1d. -ApplyAgentSettings: render per-tool agent files and stop -------
+    if ($ApplyAgentSettings) {
+        $settingsFile = Get-AiForgeAgentSettingsPath -ProjectPath $projectPath
+        if (-not (Test-Path -LiteralPath $settingsFile -PathType Leaf)) {
+            throw "No agent settings file at $settingsFile (see assets/agent-settings.example.ini)."
+        }
+        $agentsDir = Get-AiForgeAgentsDestination $projectPath
+        if (-not (Test-Path -LiteralPath $agentsDir -PathType Container)) {
+            throw "No agents installed in $agentsDir; nothing to render."
+        }
+        Invoke-AiForgeAgentRender -ProjectPath $projectPath -DryRun $DryRun.IsPresent | Out-Null
+        return
     }
 
     # --- 1c. Project runtime (nvm / pyenv) + Node package manager ------------
@@ -242,7 +265,8 @@ Initialize-AiForgeConsole -NoColor:$NoColor
 try {
     # Cast so omitted parameters arrive as '' instead of $null under strict mode.
     Invoke-AiForgeInstaller -Path ([string]$Path) -Extra ([string]$Extra) `
-        -ListAll:$ListAll -Yes:$Yes -DryRun:$DryRun -InstallDeps:$InstallDeps
+        -ListAll:$ListAll -Yes:$Yes -DryRun:$DryRun -InstallDeps:$InstallDeps `
+        -ApplyAgentSettings:$ApplyAgentSettings
     exit 0
 } catch {
     Write-AiForgeError $_.Exception.Message

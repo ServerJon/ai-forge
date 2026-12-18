@@ -60,6 +60,7 @@ Useful flags:
 | `-a`, `--list-all`  | Non-interactive: select **all** available skills/agents (no TTY/menu needed)         |
 | `-y`, `--yes`       | Assume "yes" for confirmation prompts                                                |
 | `-d`, `--install-deps` | Install missing curated CLI deps after copy (see [Installing missing CLI dependencies](#installing-missing-cli-dependencies)) |
+| `--apply-agent-settings` | Only re-render the per-tool agent files from `.agents/agent-settings.ini` (`-ApplyAgentSettings` in PowerShell); see [Agent settings](#agent-settings-model-effort-and-tools-per-tool) |
 | `-n`, `--dry-run`   | Preview what would be installed without writing anything                             |
 | `-h`, `--help`      | Show usage                                                                           |
 
@@ -91,6 +92,7 @@ stay in step — see [Installer parity](#installer-parity).
 | `-y`        | `-Yes`               |
 | `-d`        | `-InstallDeps`       |
 | `-n`        | `-DryRun`            |
+| `--apply-agent-settings` | `-ApplyAgentSettings` |
 | (n/a)       | `-NoColor`           |
 
 The short aliases work too (`.\install.ps1 -p C:\src\app -a -y -d`), and
@@ -392,6 +394,79 @@ Private repos: `gh auth login` (folders) or a GitHub token for `curl` (files).
 | `debug`                       | Systematic debugging assistant for complex runtime failures           |
 | `mr-pr-reviewer`              | Reviews merge/pull requests against project conventions               |
 | `angular/i18n-reviewer`       | Reviews Angular i18n implementations for correctness and completeness |
+
+### Agent settings: model, effort and tools per tool
+
+The agent files in `.agents/agents/` are deliberately generic: no `model`, no
+`effort`, no `tools`. Each project decides those **per tool** in
+`.agents/agent-settings.ini`, and the installer renders one file per agent into
+the tool's own folder (`[claude]` -> `.claude/agents/<agent>.md`).
+
+**Quick start**
+
+1. Install the agents as usual (this fills `.agents/agents/`).
+2. Copy the example into your project and edit it:
+
+   ```bash
+   cp assets/agent-settings.example.ini <project>/.agents/agent-settings.ini
+   ```
+
+3. Render. It happens automatically on every install, or on demand without
+   reinstalling anything (use this after editing the settings):
+
+   ```bash
+   ./install.sh -p <project> --apply-agent-settings     # PowerShell: .\install.ps1 -Path <project> -ApplyAgentSettings
+   ```
+
+   Add `-n` / `-DryRun` to preview which files would be written.
+
+**Settings file**
+
+```ini
+# Defaults for every agent rendered for Claude Code.
+[claude]
+model = sonnet
+effort = medium
+
+# Overrides for one agent, key by key.
+[claude:mr-pr-reviewer]
+model = opus
+effort = high
+tools = Read, Grep, Glob, Bash
+```
+
+- `[target]` sets the defaults; `[target:agent]` overrides them key by key. The
+  agent name is the file name without `.md`.
+- Every `key = value` is written **verbatim** into the frontmatter as
+  `key: value`, so use the vocabulary of the tool you are configuring (for Claude
+  Code: `model`, `effort`, `tools`, `disallowedTools`, `permissionMode`, ...).
+  Quote values yourself if YAML needs it.
+- Comments start with `#` or `;` and must be on their own line (no trailing
+  comments after a section or a value).
+- `name` and `description` always come from the agent file and are ignored here.
+  A key the agent file already defines (for example `model`) is replaced.
+- Problems (unknown target, unparsable line, reserved key) are reported as
+  warnings with their line number and the rest of the file is still applied.
+- Without the settings file nothing is rendered and nothing changes. An agent
+  with no `model` inherits the model of the main conversation.
+
+**Good to know**
+
+- **Why one file per tool:** `tools` means different things in different tools
+  (`Read, Grep` in Claude Code, a lowercase list elsewhere). Keeping each tool's
+  vocabulary in its own section and output folder removes the conflicts of
+  sharing one frontmatter.
+- **The output is generated.** Each rendered file starts (after the frontmatter)
+  with a comment saying so. Edit `.agents/agents/<agent>.md` or the settings file
+  and re-render; whether to commit the generated folder is up to your team.
+- **`.claude/agents` must not be a symlink** to `.agents/agents`. The installer
+  refuses and warns, otherwise rendering would overwrite the generic files.
+  Remove the symlink first (`rm .claude/agents`); the rendered folder replaces it.
+- **A model chosen at call time wins.** If the main agent passes `model` when it
+  invokes a subagent, Claude Code uses that over the frontmatter value.
+- Only `claude` is supported today. A new target needs its output folder added to
+  `agent_target_dir` in `install.sh` and `Get-AiForgeAgentTargetDirectory` in
+  `AiForge.AgentSettings.psm1`.
 
 ---
 

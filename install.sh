@@ -164,6 +164,7 @@ ASSUME_YES=0
 DRY_RUN=0
 LIST_ALL=0
 INSTALL_DEPS=0
+APPLY_AGENT_SETTINGS=0
 
 usage() {
   cat <<EOF
@@ -185,6 +186,10 @@ Usage: ./install.sh -p <project-path> [-e <extra-project>] [-a] [-y] [-d] [--dry
                   CLI dependencies (curated recipes only). Without this flag an
                   interactive run still asks once at the end when something is
                   missing. -y alone does NOT imply -d.
+  --apply-agent-settings
+                  Only (re)render the per-tool agent files (e.g. .claude/agents/) from
+                  .agents/agents/ using .agents/agent-settings.ini, then exit. Use it
+                  after editing the settings file. See assets/agent-settings.example.ini.
   -n, --dry-run   Preview the actions without writing anything or running commands.
   -h              Show this help.
 EOF
@@ -199,6 +204,7 @@ while [ $# -gt 0 ]; do
     -a|--list-all) LIST_ALL=1; shift ;;
     -y|--yes) ASSUME_YES=1; shift ;;
     -d|--install-deps) INSTALL_DEPS=1; shift ;;
+    --apply-agent-settings) APPLY_AGENT_SETTINGS=1; shift ;;
     -n|--dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "Unknown argument: $1 (use -h for help)" ;;
@@ -276,6 +282,199 @@ fi
 
 SKILLS_DEST="${PROJECT_PATH}/.agents/skills"
 AGENTS_DEST="${PROJECT_PATH}/.agents/agents"
+
+# -----------------------------------------------------------------------------
+# 1d. Per-project agent settings (model / effort / tools, per tool)
+# -----------------------------------------------------------------------------
+# The agent files in .agents/agents/ stay generic (no model, effort or tool
+# list). A project can add <project>/.agents/agent-settings.ini to decide those
+# per tool; the installer then renders one file per agent into that tool's own
+# folder (e.g. .claude/agents/<name>.md) with the keys injected into the
+# frontmatter. Each tool gets its own file, so vocabularies never collide
+# (Claude Code's `tools: Read, Grep` vs another tool's lowercase list).
+#
+#   [claude]                  defaults for every agent rendered for Claude Code
+#   [claude:mr-pr-reviewer]   overrides for one agent
+#   model = opus              written to the frontmatter verbatim as `model: opus`
+#
+# Without the settings file nothing is rendered and nothing changes.
+AGENT_SETTINGS_FILE="${PROJECT_PATH}/.agents/agent-settings.ini"
+AGENT_SETTINGS_TARGETS="claude"        # space-separated supported targets
+AGENT_SETTINGS_RESERVED=" name description "   # owned by the agent file
+
+# Target -> folder (relative to the project) the rendered files go to.
+agent_target_dir() {
+  case "$1" in
+    claude) printf '%s' ".claude/agents" ;;
+    *) return 1 ;;
+  esac
+}
+
+# awk helpers shared by the three programs below: classify() sets T (target),
+# A (agent), K (key), V (value) and returns skip | section | pair | bad.
+AGENT_SETTINGS_AWK_COMMON='
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+function classify(raw,   line, n, eq) {
+  if (NR == 1 && substr(raw, 1, 3) == "\357\273\277") raw = substr(raw, 4)   # UTF-8 BOM
+  line = raw; sub(/\r$/, "", line); line = trim(line)
+  T = ""; A = ""; K = ""; V = ""
+  if (line == "" || line ~ /^[#;]/) return "skip"
+  if (line ~ /^\[.*\]$/) {
+    line = trim(substr(line, 2, length(line) - 2))
+    n = index(line, ":")
+    if (n) { T = trim(substr(line, 1, n - 1)); A = trim(substr(line, n + 1)) } else { T = line }
+    if (T !~ /^[A-Za-z0-9_-]+$/) return "bad"
+    if (n && A !~ /^[A-Za-z0-9._-]+$/) return "bad"
+    return "section"
+  }
+  eq = index(line, "=")
+  if (eq == 0) return "bad"
+  K = trim(substr(line, 1, eq - 1)); V = trim(substr(line, eq + 1))
+  if (K !~ /^[A-Za-z][A-Za-z0-9_-]*$/ || V == "") return "bad"
+  return "pair"
+}
+'
+
+# Print one warning per problem found in the settings file (line numbers incl.).
+agent_settings_validate() {
+  local msg
+  while IFS= read -r msg; do
+    [ -n "$msg" ] && warn "${AGENT_SETTINGS_FILE##*/}: ${msg}"
+  done < <(awk -v targets=" ${AGENT_SETTINGS_TARGETS} " -v reserved="$AGENT_SETTINGS_RESERVED" \
+    "${AGENT_SETTINGS_AWK_COMMON}"'
+    BEGIN { shown = targets; gsub(/^ +| +$/, "", shown) }
+    { c = classify($0) }
+    c == "skip" { next }
+    c == "section" {
+      seen = 1; live = 1
+      if (index(targets, " " T " ") == 0) {
+        printf "line %d: unknown target \"%s\" (supported: %s); section ignored\n", NR, T, shown
+        live = 0
+      }
+      next
+    }
+    c == "pair" {
+      if (!seen) { printf "line %d: \"%s\" is outside any [section]; ignored\n", NR, K; next }
+      if (live && index(reserved, " " tolower(K) " ")) {
+        printf "line %d: \"%s\" belongs to the agent file and cannot be set here; ignored\n", NR, K
+      }
+      next
+    }
+    c == "bad" {
+      if ($0 ~ /^[ \t]*\[/) { live = 0 }
+      printf "line %d: cannot parse (expected [target], [target:agent] or key = value); ignored\n", NR
+    }' "$AGENT_SETTINGS_FILE")
+}
+
+# Does the settings file declare any section for <target>?
+agent_settings_has_target() {
+  awk -v t="$1" "${AGENT_SETTINGS_AWK_COMMON}"'
+    { if (classify($0) == "section" && T == t) { found = 1; exit } }
+    END { exit (found ? 0 : 1) }' "$AGENT_SETTINGS_FILE"
+}
+
+# Print the merged `key: value` lines for <target> + <agent>: [target] defaults,
+# overridden key by key by [target:agent]. Later duplicates win.
+agent_settings_for() {
+  awk -v t="$1" -v a="$2" -v reserved="$AGENT_SETTINGS_RESERVED" "${AGENT_SETTINGS_AWK_COMMON}"'
+    { c = classify($0) }
+    c == "section" { scope = (T == t && A == "") ? "d" : ((T == t && A == a) ? "a" : ""); next }
+    c == "bad" { if ($0 ~ /^[ \t]*\[/) scope = ""; next }
+    c != "pair" || scope == "" { next }
+    index(reserved, " " tolower(K) " ") { next }
+    scope == "d" { if (!(K in dv)) dord[++dn] = K; dv[K] = V; next }
+    { if (!(K in av)) aord[++an] = K; av[K] = V }
+    END {
+      for (i = 1; i <= dn; i++) { k = dord[i]; print k ": " ((k in av) ? av[k] : dv[k]) }
+      for (i = 1; i <= an; i++) { k = aord[i]; if (!(k in dv)) print k ": " av[k] }
+    }' "$AGENT_SETTINGS_FILE"
+}
+
+# Write <src> to <dest> with the `key: value` lines in $2 injected before the
+# closing frontmatter delimiter. A key that already exists in the frontmatter is
+# replaced (together with its indented / "- " continuation lines).
+render_agent_file() {
+  local src="$1" kv="$2" marker="$3" dest="$4" tmp="${4}.tmp.$$"
+  if AF_KV="$kv" AF_MARKER="$marker" awk '
+    BEGIN {
+      n = split(ENVIRON["AF_KV"], kvl, "\n")
+      for (i = 1; i <= n; i++) {
+        if (kvl[i] == "") continue
+        out[++m] = kvl[i]; drop[substr(kvl[i], 1, index(kvl[i], ":") - 1)] = 1
+      }
+      state = 0
+    }
+    {
+      line = $0; sub(/\r$/, "", line)
+      if (state == 0) { if (line != "---") exit; state = 1; print "---"; next }
+      if (state == 1) {
+        if (line == "---") {
+          for (i = 1; i <= m; i++) print out[i]
+          print "---"; print ENVIRON["AF_MARKER"]; state = 2; next
+        }
+        if (skipping && line ~ /^([ \t]|- )/) next
+        skipping = 0
+        if (match(line, /^[A-Za-z][A-Za-z0-9_-]*:/) && (substr(line, 1, RLENGTH - 1) in drop)) { skipping = 1; next }
+      }
+      print line
+    }
+    END { if (state != 2) exit 3 }' "$src" > "$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$dest"
+  else
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
+# Refuse to write into a symlinked target folder: .claude/agents -> .agents/agents
+# is the usual setup, and rendering through it would overwrite the generic files.
+agent_target_safe() {
+  local rel="$1" top="${1%%/*}"
+  if [ -L "${PROJECT_PATH}/${top}" ] || [ -L "${PROJECT_PATH}/${rel}" ]; then
+    warn "${rel} is a symlink (probably to .agents/agents); rendering through it would overwrite the generic agent files."
+    warn "Remove the symlink (e.g. rm ${rel}) and re-run with --apply-agent-settings."
+    return 1
+  fi
+}
+
+# Render every agent in .agents/agents/ for each target the settings file declares.
+apply_agent_settings() {
+  local target rel src name kv keys marker
+  [ -f "$AGENT_SETTINGS_FILE" ] || return 0
+  [ -d "$AGENTS_DEST" ] || return 0
+  agent_settings_validate
+  for target in $AGENT_SETTINGS_TARGETS; do
+    agent_settings_has_target "$target" || continue
+    rel="$(agent_target_dir "$target")"
+    agent_target_safe "$rel" || continue
+    for src in "$AGENTS_DEST"/*.md; do
+      [ -f "$src" ] || continue
+      name="$(basename "$src" .md)"
+      kv="$(agent_settings_for "$target" "$name")"
+      keys="$(printf '%s\n' "$kv" | sed -n 's/:.*//p' | paste -sd, - | sed 's/,/, /g')"
+      [ -n "$keys" ] || keys="no overrides"
+      if [ "$DRY_RUN" -eq 1 ]; then
+        dry "Would render agent: ${name} -> ${rel}/${name}.md (${keys})"
+        continue
+      fi
+      marker="<!-- Generated by ai-forge from .agents/agents/${name}.md and .agents/agent-settings.ini. Edit those, not this file. -->"
+      mkdir -p "${PROJECT_PATH}/${rel}"
+      if render_agent_file "$src" "$kv" "$marker" "${PROJECT_PATH}/${rel}/${name}.md"; then
+        ok "Rendered agent: ${name} -> ${rel}/${name}.md (${keys})"
+      else
+        warn "Skipped ${name}: no frontmatter found in ${src}"
+      fi
+    done
+  done
+  return 0
+}
+
+if [ "$APPLY_AGENT_SETTINGS" -eq 1 ]; then
+  [ -f "$AGENT_SETTINGS_FILE" ] || die "No agent settings file at ${AGENT_SETTINGS_FILE} (see assets/agent-settings.example.ini)."
+  [ -d "$AGENTS_DEST" ] || die "No agents installed in ${AGENTS_DEST}; nothing to render."
+  apply_agent_settings
+  exit 0
+fi
 
 # -----------------------------------------------------------------------------
 # 1c. Project runtime (nvm / pyenv) + Node package manager detection
@@ -1597,6 +1796,9 @@ for idx in "${!SEL_AGENT_NAME[@]}"; do
   [ -n "${SEL_AGENT_NAME[$idx]}" ] || continue
   install_agent "${SEL_AGENT_NAME[$idx]}" "${SEL_AGENT_SRC[$idx]}"
 done
+
+# Render per-tool agent files when the project ships .agents/agent-settings.ini
+apply_agent_settings
 
 # Skills (copy SKILL.md bundles)
 for idx in "${!SEL_SKILL_NAME[@]}"; do

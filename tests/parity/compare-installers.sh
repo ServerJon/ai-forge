@@ -66,4 +66,19 @@ sh_count="$("${REPO_ROOT}/install.sh" -p "$SH_TARGET" --list-all --dry-run 2>&1 
 ps_count="$(pwsh -NoProfile -File "${REPO_ROOT}/install.ps1" -Path "$PS_TARGET" -ListAll -DryRun -NoColor 2>&1 | sed -n 's/.*selected \([0-9]*\) skill.*/\1/p' | head -n 1)"
 [ "$sh_count" = "$ps_count" ] || fail "second run selects ${sh_count} item(s) in bash but ${ps_count} in PowerShell"
 
+step "Rendering per-tool agent files (agent-settings.ini) with both installers"
+for target in "$SH_TARGET" "$PS_TARGET"; do
+  cp "${REPO_ROOT}/assets/agent-settings.example.ini" "${target}/.agents/agent-settings.ini"
+  # CRLF + BOM, as Windows editors save it: both installers must read it the same way.
+  printf '\357\273\277' | cat - "${target}/.agents/agent-settings.ini" | sed 's/$/\r/' > "${target}/.agents/agent-settings.tmp"
+  mv "${target}/.agents/agent-settings.tmp" "${target}/.agents/agent-settings.ini"
+done
+"${REPO_ROOT}/install.sh" -p "$SH_TARGET" --apply-agent-settings > "${WORK_DIR}/bash-render.log" 2>&1 ||
+  fail "install.sh --apply-agent-settings exited non-zero (see ${WORK_DIR}/bash-render.log)"
+pwsh -NoProfile -File "${REPO_ROOT}/install.ps1" -Path "$PS_TARGET" -ApplyAgentSettings -NoColor > "${WORK_DIR}/pwsh-render.log" 2>&1 ||
+  fail "install.ps1 -ApplyAgentSettings exited non-zero (see ${WORK_DIR}/pwsh-render.log)"
+test -f "${SH_TARGET}/.claude/agents/mr-pr-reviewer.md" || fail "install.sh did not render .claude/agents/mr-pr-reviewer.md"
+grep -q '^model: opus$' "${SH_TARGET}/.claude/agents/mr-pr-reviewer.md" || fail "rendered agent is missing the model override"
+diff -r "${SH_TARGET}/.claude" "${PS_TARGET}/.claude" || fail "rendered agent files differ between the installers"
+
 printf '\n[parity] OK - both installers produced identical results.\n'
