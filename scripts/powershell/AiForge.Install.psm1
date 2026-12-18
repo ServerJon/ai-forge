@@ -636,7 +636,7 @@ function Invoke-AiForgeInstall {
     }
 
     # Render per-tool agent files when the project ships .agents/agent-settings.ini
-    Invoke-AiForgeAgentSettings -ProjectPath $Context.ProjectPath -DryRun $Context.DryRun | Out-Null
+    Invoke-AiForgeAgentRender -ProjectPath $Context.ProjectPath -DryRun $Context.DryRun | Out-Null
     foreach ($skill in $Context.Selection.Skills) {
         Install-AiForgeSkill -Context $Context -Skill $skill -Confirm:$false
     }

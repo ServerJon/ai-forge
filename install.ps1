@@ -198,7 +198,7 @@ function Invoke-AiForgeInstaller {
         if (-not (Test-Path -LiteralPath $agentsDir -PathType Container)) {
             throw "No agents installed in $agentsDir; nothing to render."
         }
-        Invoke-AiForgeAgentSettings -ProjectPath $projectPath -DryRun $DryRun.IsPresent | Out-Null
+        Invoke-AiForgeAgentRender -ProjectPath $projectPath -DryRun $DryRun.IsPresent | Out-Null
         return
     }
 

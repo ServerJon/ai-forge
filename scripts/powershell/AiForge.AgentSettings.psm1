@@ -97,7 +97,7 @@ function ConvertFrom-AiForgeSettingsLine {
     $result
 }
 
-function Read-AiForgeAgentSettings {
+function Read-AiForgeAgentSettingFile {
     <#
     .SYNOPSIS
         Parses the settings file into ordered sections plus a list of warnings.
@@ -280,7 +280,7 @@ function Test-AiForgeAgentTargetSafe {
     $true
 }
 
-function Invoke-AiForgeAgentSettings {
+function Invoke-AiForgeAgentRender {
     <#
     .SYNOPSIS
         Renders every agent in .agents/agents/ for each target the project's
@@ -301,7 +301,7 @@ function Invoke-AiForgeAgentSettings {
     if (-not (Test-Path -LiteralPath $settingsPath -PathType Leaf)) { return 0 }
     if (-not (Test-Path -LiteralPath $agentsDir -PathType Container)) { return 0 }
 
-    $settings = Read-AiForgeAgentSettings -Path $settingsPath
+    $settings = Read-AiForgeAgentSettingFile -Path $settingsPath
     foreach ($message in $settings.Warnings) {
         Write-AiForgeWarning "$([System.IO.Path]::GetFileName($settingsPath)): $message"
     }
@@ -354,9 +354,9 @@ Export-ModuleMember -Function @(
     'Get-AiForgeAgentSettingsPath'
     'Get-AiForgeAgentTargetDirectory'
     'ConvertFrom-AiForgeSettingsLine'
-    'Read-AiForgeAgentSettings'
+    'Read-AiForgeAgentSettingFile'
     'Get-AiForgeAgentSettingsFor'
     'ConvertTo-AiForgeAgentFile'
     'Test-AiForgeAgentTargetSafe'
-    'Invoke-AiForgeAgentSettings'
+    'Invoke-AiForgeAgentRender'
 )

@@ -406,7 +406,7 @@ Describe 'AiForge.AgentSettings' {
             '[cursor]', 'model = x', 'stray'
         )) -join "`n") + "`n")
 
-        $script:Settings = Read-AiForgeAgentSettings -Path $script:SettingsFile
+        $script:Settings = Read-AiForgeAgentSettingFile -Path $script:SettingsFile
         $script:Marker = '<!-- marker -->'
     }
 
@@ -432,7 +432,7 @@ Describe 'AiForge.AgentSettings' {
         }
     }
 
-    Context 'Read-AiForgeAgentSettings' {
+    Context 'Read-AiForgeAgentSettingFile' {
         It 'warns about reserved keys, unknown targets and unparsable lines' {
             $script:Settings.Warnings.Count | Should -Be 3
             ($script:Settings.Warnings -join "`n") | Should -Match 'name'
@@ -492,14 +492,14 @@ Describe 'AiForge.AgentSettings' {
         }
     }
 
-    Context 'Invoke-AiForgeAgentSettings' {
+    Context 'Invoke-AiForgeAgentRender' {
         It 'previews without writing anything in dry-run' {
-            Invoke-AiForgeAgentSettings -ProjectPath $script:AsProject -DryRun $true 3>$null | Should -Be 0
+            Invoke-AiForgeAgentRender -ProjectPath $script:AsProject -DryRun $true 3>$null | Should -Be 0
             Test-Path -LiteralPath (Join-Path $script:AsProject '.claude') | Should -BeFalse
         }
 
         It 'renders one file per agent and leaves the generic sources untouched' {
-            Invoke-AiForgeAgentSettings -ProjectPath $script:AsProject 3>$null | Should -Be 2
+            Invoke-AiForgeAgentRender -ProjectPath $script:AsProject 3>$null | Should -Be 2
 
             $reviewer = [System.IO.File]::ReadAllText((Join-Path $script:AsProject '.claude/agents/reviewer.md'))
             $reviewer | Should -Match '(?m)^model: opus$'
@@ -519,7 +519,7 @@ Describe 'AiForge.AgentSettings' {
         It 'does nothing without a settings file' {
             $bare = Join-Path $script:Scratch 'agent-settings-bare'
             New-Item -ItemType Directory -Path (Join-Path $bare '.agents/agents') -Force | Out-Null
-            Invoke-AiForgeAgentSettings -ProjectPath $bare | Should -Be 0
+            Invoke-AiForgeAgentRender -ProjectPath $bare | Should -Be 0
         }
     }
 }
